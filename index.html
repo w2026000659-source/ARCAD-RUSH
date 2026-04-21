@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>우주 슈팅: 극한의 보스 러시</title>
+    <style>
+        body { margin: 0; background: #000; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; font-family: 'Malgun Gothic', sans-serif; }
+        canvas { background: #111; border: 3px solid #ff7675; display: block; border-radius: 10px; box-shadow: 0 0 30px rgba(255, 118, 117, 0.4); }
+        .info { margin-top: 10px; font-size: 15px; color: #dfe6e9; text-align: center; }
+    </style>
+</head>
+<body>
+    <div style="margin-bottom:10px; text-align:center;">
+        <h2 style="color:#ff7675; margin:0;">🔥 극한의 보스 러시 🔥</h2>
+        <p style="font-size:12px; color:#aaa;">방향키로 이동! 보스를 처치할 때마다 체력이 회복됩니다.</p>
+    </div>
+    <canvas id="gameCanvas" width="450" height="700"></canvas>
+    <div class="info" id="bossInfo">준비...</div>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        const bossInfo = document.getElementById("bossInfo");
+        canvas.setAttribute('tabindex', '0'); canvas.focus();
+
+        let keys = {};
+        window.addEventListener("keydown", (e) => {
+            if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.code)) e.preventDefault();
+            keys[e.code] = true;
+        });
+        window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+        let frame = 0; let gameState = 'play'; 
+        let currentBossIndex = 0;
+        let transitionTimer = 100; // 보스 등장 대기 시간
+        
+        // 플레이어 (시작부터 강력하게 세팅)
+        const player = { 
+            x: 225, y: 600, size: 20, speed: 6, hp: 15, maxHp: 15, 
+            invincible: 0 // 피격 시 무적 시간
+        };
+
+        let bullets = [], enemyBullets = [], particles = [];
+        let boss = null;
+
+        // 5가지 극한의 보스 패턴 정의
+        const bossDefs = [
+            { 
+              name: "1. 소용돌이 팽이", emoji: '🌀', maxHp: 300, color: "#f1c40f",
+              attack: (b) => {
+                  b.angle = (b.angle || 0) + 0.2; // 회전 각도
+                  if (frame % 3 === 0) { // 나선형 빔
+                      enemyBullets.push({x: b.x, y: b.y, vx: Math.cos(b.angle)*4, vy: Math.sin(b.angle)*4, size: 6, color: '#f1c40f'});
+                  }
+              }
+            },
+            { 
+              name: "2. 절망의 장벽", emoji: '🧱', maxHp: 400, color: "#3498db",
+              attack: (b) => {
+                  if (frame % 70 === 0) { // 일렬로 내려오는 장벽 (구멍 하나 뚫려있음)
+                      let safeZone = Math.floor(Math.random() * 9) - 4; // -4 ~ 4
+                      for(let i = -6; i <= 6; i++) {
+                          if (Math.abs(i - safeZone) > 1) { // 안전지대 틈새 생성
+                              enemyBullets.push({x: b.x + i*35, y: b.y, vx: 0, vy: 3.5, size: 10, color: '#3498db'});
+                          }
+                      }
+                  }
+              }
+            },
+            { 
+              name: "3. 파도술사", emoji: '🌊', maxHp: 500, color: "#2ecc71",
+              attack: (b) => {
+                  if (frame % 5 === 0) { // 좌우로 춤추는 탄막 3갈래
+                      let vx = Math.sin(frame * 0.05) * 6;
+                      enemyBullets.push({x: b.x, y: b.y, vx: vx, vy: 5, size: 6, color: '#2ecc71'});
+                      enemyBullets.push({x: b.x - 60, y: b.y, vx: vx, vy: 5, size: 6, color: '#27ae60'});
+                      enemyBullets.push({x: b.x + 60, y: b.y, vx: vx, vy: 5, size: 6, color: '#27ae60'});
+                  }
+              }
+            },
+            { 
+              name: "4. 사방신", emoji: '🌸', maxHp: 600, color: "#e74c3c",
+              attack: (b) => {
+                  if (frame % 60 === 0) { // 16방향 원형 탄막
+                      for(let i=0; i<16; i++) {
+                          let ang = (Math.PI*2/16) * i;
+                          enemyBullets.push({x: b.x, y: b.y, vx: Math.cos(ang)*3.5, vy: Math.sin(ang)*3.5, size: 7, color: '#e74c3c'});
+                      }
+                  }
+                  if (frame % 90 === 0) { // 플레이어 조준 거대 탄막
+                      let dx = player.x - b.x; let dy = player.y - b.y; let dist = Math.hypot(dx,dy);
+                      enemyBullets.push({x: b.x, y: b.y, vx: (dx/dist)*8, vy: (dy/dist)*8, size: 16, color: '#9b59b6'});
+                  }
+              }
+            },
+            { 
+              name: "5. 우주의 절대자", emoji: '👑', maxHp: 1000, color: "#ffffff",
+              attack: (b) => {
+                  b.angle1 = (b.angle1 || 0) + 0.15;
+                  b.angle2 = (b.angle2 || 0) - 0.15;
+                  if (frame % 4 === 0) { // 양방향 교차 소용돌이
+                      enemyBullets.push({x: b.x, y: b.y, vx: Math.cos(b.angle1)*5, vy: Math.sin(b.angle1)*5, size: 5, color: '#ff0000'});
+                      enemyBullets.push({x: b.x, y: b.y, vx: Math.cos(b.angle2)*5, vy: Math.sin(b.angle2)*5, size: 5, color: '#0000ff'});
+                  }
+                  if (frame % 100 === 0) { // 무작위 폭파 탄막
+                      for(let i=0; i<25; i++) {
+                          let ang = Math.random() * Math.PI * 2;
+                          let speed = 2 + Math.random() * 3;
+                          enemyBullets.push({x: b.x, y: b.y, vx: Math.cos(ang)*speed, vy: Math.sin(ang)*speed, size: 8, color: '#ffffff'});
+                      }
+                  }
+              }
+            }
+        ];
+
+        function drawText(txt, x, y, size, color) {
+            ctx.fillStyle = color; ctx.font = `bold ${size}px Arial`; ctx.textAlign = "center"; ctx.fillText(txt, x, y);
+        }
+
+        function createExplosion(x, y, color, count) {
+            for (let i = 0; i < count; i++) particles.push({ x: x, y: y, vx: (Math.random()-0.5)*15, vy: (Math.random()-0.5)*15, life: 40, color: color });
+        }
+
+        function nextBoss() {
+            if (currentBossIndex >= bossDefs.length) {
+                gameState = 'clear'; return;
+            }
+            let bd = bossDefs[currentBossIndex];
+            bossInfo.innerText = `현재 상대: ${bd.name}`;
+            boss = { x: canvas.width/2, y: -50, size: 40, hp: bd.maxHp, maxHp: bd.maxHp, color: bd.color, emoji: bd.emoji, attack: bd.attack, direction: 1 };
+        }
+
+        function update() {
+            if (gameState !== 'play') return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            frame++;
+            if (player.invincible > 0) player.invincible--;
+
+            // 보스 등장 연출
+            if (transitionTimer > 0) {
+                transitionTimer--;
+                drawText(`경고: 보스 접근 중!`, canvas.width/2, canvas.height/2, 30, "#ff7675");
+                if (transitionTimer <= 0) nextBoss();
+            }
+
+            // 플레이어 이동
+            if (keys["ArrowLeft"] && player.x > 20) player.x -= player.speed;
+            if (keys["ArrowRight"] && player.x < canvas.width-20) player.x += player.speed;
+            if (keys["ArrowUp"] && player.y > 20) player.y -= player.speed;
+            if (keys["ArrowDown"] && player.y < canvas.height-20) player.y += player.speed;
+
+            // 플레이어 자동 사격 (기본 3갈래 샷)
+            if (boss && frame % 8 === 0) {
+                bullets.push({ x: player.x, y: player.y - 15, vx: 0, vy: -15, color: '#00d2ff', size: 5 });
+                bullets.push({ x: player.x - 15, y: player.y, vx: -2, vy: -14, color: '#00d2ff', size: 4 });
+                bullets.push({ x: player.x + 15, y: player.y, vx: 2, vy: -14, color: '#00d2ff', size: 4 });
+            }
+
+            // 플레이어 총알 이동 & 보스 피격
+            bullets.forEach((b, i) => {
+                b.x += b.vx; b.y += b.vy; 
+                ctx.fillStyle = b.color; ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI*2); ctx.fill();
+                
+                if (boss && Math.hypot(b.x - boss.x, b.y - boss.y) < boss.size + b.size) {
+                    boss.hp -= 1.5;
+                    bullets.splice(i, 1);
+                    if (boss.hp <= 0) {
+                        createExplosion(boss.x, boss.y, boss.color, 100);
+                        boss = null;
+                        enemyBullets = []; // 보스 죽으면 탄막 클리어
+                        player.hp = player.maxHp; // 체력 전부 회복
+                        currentBossIndex++;
+                        transitionTimer = 150; // 다음 보스 대기시간 2.5초
+                    }
+                }
+                if (b.y < -50) bullets.splice(i, 1);
+            });
+
+            // 보스 이동 및 패턴 실행
+            if (boss) {
+                if (boss.y < 100) boss.y += 2; // 처음엔 아래로 내려옴
+                else {
+                    boss.x += 2.5 * boss.direction; // 좌우 이동
+                    if (boss.x < 50 || boss.x > canvas.width-50) boss.direction *= -1;
+                    boss.attack(boss); // 각 보스 고유 패턴 호출!
+                }
+                
+                // 보스 그리기
+                ctx.font = `${boss.size*2}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                ctx.fillText(boss.emoji, boss.x, boss.y);
+                
+                // 보스 체력바
+                ctx.fillStyle = "#333"; ctx.fillRect(boss.x-60, boss.y-50, 120, 8);
+                ctx.fillStyle = boss.color; ctx.fillRect(boss.x-60, boss.y-50, 120*(boss.hp/boss.maxHp), 8);
+            }
+
+            // 보스 탄막 이동 & 플레이어 피격
+            enemyBullets.forEach((eb, i) => {
+                eb.x += eb.vx; eb.y += eb.vy;
+                ctx.fillStyle = eb.color; ctx.beginPath(); ctx.arc(eb.x, eb.y, eb.size, 0, Math.PI*2); ctx.fill();
+                
+                if (player.invincible <= 0 && Math.hypot(player.x - eb.x, player.y - eb.y) < 8 + eb.size) { // 판정 크기 약간 작게 (피하기 쉽게)
+                    player.hp--;
+                    player.invincible = 60; // 1초 무적
+                    createExplosion(player.x, player.y, "#ff0000", 20);
+                    if (player.hp <= 0) gameState = 'over';
+                }
+                // 화면 밖 총알 삭제
+                if (eb.y > canvas.height + 50 || eb.x < -50 || eb.x > canvas.width + 50) enemyBullets.splice(i, 1);
+            });
+
+            // 폭발 파티클
+            particles.forEach((p, i) => {
+                p.x += p.vx; p.y += p.vy; p.life--;
+                ctx.fillStyle = p.color; ctx.fillRect(p.x, p.y, 4, 4);
+                if (p.life <= 0) particles.splice(i, 1);
+            });
+
+            // 플레이어 그리기 (무적 깜빡임 효과)
+            if (player.invincible % 10 < 5) {
+                ctx.font = "35px Arial"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                ctx.fillText('🚀', player.x, player.y);
+            }
+
+            // UI: 플레이어 체력
+            ctx.fillStyle = "white"; ctx.font = "bold 18px Arial"; ctx.textAlign = "left";
+            ctx.fillText("HP: ", 10, 30);
+            for(let i=0; i<player.hp; i++) {
+                ctx.fillStyle = (i < 5) ? "#ff7675" : (i < 10) ? "#fdcb6e" : "#55efc4";
+                ctx.fillRect(50 + i*20, 15, 15, 18);
+            }
+
+            // 게임 오버 / 클리어 화면
+            if (gameState === 'over') {
+                ctx.fillStyle = "rgba(0,0,0,0.8)"; ctx.fillRect(0,0,canvas.width,canvas.height);
+                drawText("GAME OVER", canvas.width/2, 300, 40, "#ff7675");
+                drawText("화면을 클릭하여 재시작", canvas.width/2, 360, 20, "#fff");
+            } else if (gameState === 'clear') {
+                ctx.fillStyle = "rgba(255,255,255,0.9)"; ctx.fillRect(0,0,canvas.width,canvas.height);
+                drawText("🎉 ALL CLEAR! 🎉", canvas.width/2, 300, 40, "#0984e3");
+                drawText("우주 최고의 파일럿입니다!", canvas.width/2, 360, 20, "#2d3436");
+            } else {
+                requestAnimationFrame(update);
+            }
+        }
+
+        canvas.addEventListener('click', () => { if(gameState!=='play') location.reload(); });
+        update();
+    </script>
+</body>
+</html>
